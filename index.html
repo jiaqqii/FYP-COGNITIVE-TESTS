@@ -62,7 +62,7 @@
       const nb_hits = nback_data.filterCustom(function(t){ return t.is_match === true && t.response === 0; });
       const nb_avg_rt = Math.round(nb_hits.select('rt').mean() || 0);
 
-      const qualtrics_base_url = "https://ntusingapore.qualtrics.com/jfe/form/SV_bBlYaQQI5fc3kOy";
+      const qualtrics_base_url = "https://example.com/";
       const redirect_url = qualtrics_base_url + 
         "?pid=" + encodeURIComponent(p_id) +
         "&st_total=" + st_total +  // Added the new variable here!
