@@ -1,0 +1,371 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>Mobile Cognitive Study - Final (30s Stroop)</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  
+  <script src="https://unpkg.com/jspsych@7.3.4"></script>
+  <script src="https://unpkg.com/@jspsych/plugin-html-keyboard-response@1"></script>
+  <script src="https://unpkg.com/@jspsych/plugin-survey-text@1"></script>
+  <script src="https://unpkg.com/@jspsych/plugin-html-button-response@1"></script>
+  <link href="https://unpkg.com/jspsych@7.3.4/css/jspsych.css" rel="stylesheet" type="text/css" />
+  
+  <style>
+    body { background-color: #f9f9f9; }
+    .stimulus-text { font-size: 15vw; font-weight: bold; margin: 20px 0; text-shadow: 1px 1px 2px rgba(0,0,0,0.2); }
+    .vrt-circle { width: 200px; height: 200px; border-radius: 50%; margin: 20px auto; }
+    .nback-letter { font-size: 20vw; font-weight: bold; font-family: monospace; margin: 20px 0; }
+    .jspsych-btn { font-size: 20px; padding: 15px 30px; margin: 10px; border-radius: 8px; touch-action: manipulation; }
+    .circle-btn { border: none; outline: none; cursor: pointer; display: block; padding: 0; }
+    .instruction-box { background-color: #ffffff; border: 2px dashed #ccc; border-radius: 12px; padding: 20px; margin: 20px auto; max-width: 90%; box-shadow: 0 4px 6px rgba(0,0,0,0.05); }
+    .timer-text { position: absolute; top: 15px; left: 0; right: 0; text-align: center; font-size: 22px; font-weight: bold; color: #d9534f; }
+  </style>
+</head>
+<body></body>
+<script>
+  // ==========================================
+  // 1. INITIALIZE & QUALTRICS REDIRECT
+  // ==========================================
+  const jsPsych = initJsPsych({
+    on_finish: function() {
+      const all_data = jsPsych.data.get();
+      const p_id = all_data.select('participant_id').values[0] || 'unknown';
+
+      // --- STROOP CALCULATIONS ---
+      const stroop_data = all_data.filter({task: 'stroop'});
+      const st_total = stroop_data.count(); // NEW: Total attempted
+      
+      const congruent_correct = stroop_data.filter({condition: 'congruent', correct: true});
+      const congruent_rt = Math.round(congruent_correct.select('rt').mean() || 0);
+      const congruent_ratio = st_total > 0 ? ((congruent_correct.count() / stroop_data.filter({condition: 'congruent'}).count()) * 100 || 0).toFixed(1) : 0;
+
+      const incongruent_correct = stroop_data.filter({condition: 'incongruent', correct: true});
+      const incongruent_rt = Math.round(incongruent_correct.select('rt').mean() || 0);
+      const incongruent_ratio = st_total > 0 ? ((incongruent_correct.count() / stroop_data.filter({condition: 'incongruent'}).count()) * 100 || 0).toFixed(1) : 0;
+
+      // --- VRT CALCULATIONS ---
+      const vrt_trials = all_data.filter({task: 'vrt_target'}).filterCustom(function(t){ return t.rt > 150; });
+      const vrt_average = Math.round(vrt_trials.select('rt').mean() || 0);
+
+      // --- DIGIT SPAN CALCULATIONS ---
+      const ds_data = all_data.filter({task: 'digit_span'});
+      const ds_correct = ds_data.filter({correct: true});
+      const ds_ratio = ((ds_correct.count() / ds_data.count()) * 100 || 0).toFixed(1);
+      let ds_max_level = 0;
+      ds_correct.values().forEach(t => { if(t.length > ds_max_level) ds_max_level = t.length; });
+
+      // --- N-BACK CALCULATIONS ---
+      const nback_data = all_data.filter({task: 'nback'});
+      const nb_correct = nback_data.filter({correct: true});
+      const nb_ratio = ((nb_correct.count() / nback_data.count()) * 100 || 0).toFixed(1);
+      const nb_hits = nback_data.filterCustom(function(t){ return t.is_match === true && t.response === 0; });
+      const nb_avg_rt = Math.round(nb_hits.select('rt').mean() || 0);
+
+      const qualtrics_base_url = "https://ntusingapore.qualtrics.com/jfe/form/SV_bBlYaQQI5fc3kOy";
+      const redirect_url = qualtrics_base_url + 
+        "?pid=" + encodeURIComponent(p_id) +
+        "&st_total=" + st_total +  // Added the new variable here!
+        "&st_c_acc=" + congruent_ratio + "&st_c_rt=" + congruent_rt +
+        "&st_i_acc=" + incongruent_ratio + "&st_i_rt=" + incongruent_rt +
+        "&vrt_rt=" + vrt_average + "&ds_max=" + ds_max_level + "&ds_acc=" + ds_ratio +
+        "&nb_level=" + current_n + "&nb_acc=" + nb_ratio + "&nb_rt=" + nb_avg_rt;
+
+      document.body.innerHTML = `
+        <div style="text-align: center; padding: 50px;">
+          <h2>Saving your results...</h2>
+          <p>You will be redirected to the final survey in a moment.</p>
+        </div>
+      `;
+      setTimeout(function() { window.location.href = redirect_url; }, 1500); 
+    }
+  });
+
+  const timeline = [];
+  
+  const enter_id = {
+    type: jsPsychSurveyText,
+    questions: [{prompt: "<h2>Welcome</h2><p>Please enter your Participant ID:</p>", name: 'pid', required: true}],
+    on_finish: function(data){ jsPsych.data.addProperties({participant_id: data.response.pid}); }
+  };
+  timeline.push(enter_id);
+
+  const fixation = { type: jsPsychHtmlKeyboardResponse, stimulus: '<div style="font-size:40px;">+</div>', choices: "NO_KEYS", trial_duration: 500 };
+
+  // ==========================================
+  // GAME 1: STROOP TASK (30 SECONDS SPEED RUN)
+  // ==========================================
+  let stroop_start_time = null;
+  let stroop_timer_interval;
+  let current_stroop_trial = {};
+
+  timeline.push({ 
+    type: jsPsychHtmlButtonResponse, 
+    stimulus: `
+      <h2>Task 1: Stroop</h2>
+      <p>Answer as many as you can in <strong>30 seconds</strong>.</p>
+      <p>Tap the button that matches the <strong>INK COLOR</strong> of the word.</p>
+      <div class="instruction-box">
+        <p style="font-size: 32px; font-weight: bold; color: red; margin: 0; text-shadow: 1px 1px 2px rgba(0,0,0,0.1);">BLUE</p>
+        <p style="font-size: 14px; color: gray; margin-top: 5px;">(The ink is red, ignore the word)</p>
+        <p style="font-size: 24px; margin: 10px 0;">⬇️</p>
+        <button class="jspsych-btn" style="background-color: #ffcccc; border: 2px solid red; pointer-events: none;">Tap RED</button>
+      </div>
+    `, 
+    choices: ['I understand, Start'],
+    on_finish: function() {
+        stroop_start_time = null; // Reset the timer right before the game starts
+    }
+  });
+
+  const stroop_trial = {
+    type: jsPsychHtmlButtonResponse,
+    post_trial_gap: 0, // Zero delay between words
+    stimulus: function() {
+      if (!stroop_start_time) stroop_start_time = Date.now();
+      
+      const colors = ['red', 'green', 'blue', 'yellow'];
+      const is_congruent = Math.random() < 0.5; // 50/50 chance of trick word
+      let text, ink;
+      if (is_congruent) {
+        text = ink = jsPsych.randomization.sampleWithoutReplacement(colors, 1)[0];
+      } else {
+        text = jsPsych.randomization.sampleWithoutReplacement(colors, 1)[0];
+        ink = jsPsych.randomization.sampleWithoutReplacement(colors.filter(c => c !== text), 1)[0];
+      }
+      
+      current_stroop_trial = { text: text, ink: ink, condition: is_congruent ? 'congruent' : 'incongruent' };
+      
+      return `
+        <div class="timer-text">⏳ <span id="stroop-clock">30.0</span>s</div>
+        <p class="stimulus-text" style="color:${ink}; margin-top: 60px;">${text.toUpperCase()}</p>
+      `;
+    },
+    choices: ['Red', 'Green', 'Blue', 'Yellow'],
+    on_load: function() {
+      // Handles the live countdown visual and forces the trial to end at 0
+      const update_clock = () => {
+        let remaining = Math.max(0, 30000 - (Date.now() - stroop_start_time));
+        let clock_el = document.getElementById('stroop-clock');
+        if (clock_el) clock_el.innerText = (remaining / 1000).toFixed(1);
+        if (remaining <= 0) {
+          clearInterval(stroop_timer_interval);
+          jsPsych.finishTrial({timeout: true});
+        }
+      };
+      update_clock();
+      stroop_timer_interval = setInterval(update_clock, 100);
+    },
+    on_finish: function(data) {
+      clearInterval(stroop_timer_interval);
+      if (data.timeout) {
+        data.task = 'stroop_timeout';
+        jsPsych.endCurrentTimeline(); // Kills the loop immediately
+      } else {
+        data.task = 'stroop';
+        data.condition = current_stroop_trial.condition;
+        const colors = ['red', 'green', 'blue', 'yellow'];
+        data.correct_response = colors.indexOf(current_stroop_trial.ink);
+        data.correct = (data.response === data.correct_response);
+      }
+    }
+  };
+
+  timeline.push({
+    timeline: [stroop_trial],
+    loop_function: function() {
+      // Checks if 30 seconds have passed. If not, fires another trial instantly.
+      if (Date.now() - stroop_start_time >= 30000) {
+        return false; 
+      }
+      return true;
+    }
+  });
+
+  timeline.push({ type: jsPsychHtmlButtonResponse, stimulus: `<h2>Task 1 Complete</h2>`, choices: ['Continue'] });
+
+  // ==========================================
+  // GAME 2: VISUAL REACTION TIME
+  // ==========================================
+  timeline.push({ 
+    type: jsPsychHtmlButtonResponse, 
+    stimulus: `
+      <h2>Task 2: Reaction Time</h2>
+      <p>Wait for the red circle to turn <strong>GREEN</strong>, then tap it as fast as you can!</p>
+      <div class="instruction-box" style="display: flex; justify-content: center; align-items: center; gap: 15px;">
+        <div style="width: 60px; height: 60px; border-radius: 50%; background-color: red; opacity: 0.5;"></div>
+        <span style="font-size: 24px;">➔</span>
+        <div style="width: 70px; height: 70px; border-radius: 50%; background-color: #32CD32; border: 3px solid #000; display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: bold;">TAP!</div>
+      </div>
+    `, 
+    choices: ['I understand, Start'] 
+  });
+
+  timeline.push({
+    timeline: [
+      { type: jsPsychHtmlKeyboardResponse, stimulus: '<div class="vrt-circle" style="background-color: red;"></div>', choices: "NO_KEYS", trial_duration: function() { return Math.floor(Math.random() * 3000) + 2000; }, data: { task: 'vrt_wait' } },
+      { type: jsPsychHtmlButtonResponse, stimulus: '', choices: ['0'], button_html: '<button class="circle-btn vrt-circle" style="background-color: #32CD32;"></button>', data: { task: 'vrt_target' } }
+    ], repetitions: 10 
+  });
+  timeline.push({ type: jsPsychHtmlButtonResponse, stimulus: `<h2>Task 2 Complete</h2>`, choices: ['Continue'] });
+
+  // ==========================================
+  // GAME 3: DIGIT SPAN (Infinite Progression)
+  // ==========================================
+  timeline.push({ 
+    type: jsPsychHtmlButtonResponse, 
+    stimulus: `
+      <h2>Task 3: Digit Span</h2>
+      <p>Memorize the numbers as they appear.</p>
+      <p>The sequence will keep getting longer until you make a mistake.</p>
+      <div class="instruction-box">
+        <p style="font-size: 24px; letter-spacing: 15px; font-weight: bold; margin: 10px 0;">4 8 2</p>
+        <p style="font-size: 14px; color: gray;">Watch closely, then type them exactly as shown.</p>
+      </div>
+    `, 
+    choices: ['I understand, Start'] 
+  });
+
+  let fwd_length = 3; let fwd_seq = ""; let fwd_failed = false;
+  function generate_fwd_trials(length) {
+    fwd_seq = ""; let trials = [];
+    for(let i=0; i<length; i++) { let d = Math.floor(Math.random()*10).toString(); fwd_seq += d; trials.push({ html: `<div class="stimulus-text">${d}</div>` }); } return trials;
+  }
+  let current_fwd_trials = generate_fwd_trials(fwd_length);
+
+  const ds_fwd_presentation = {
+    timeline: [ { type: jsPsychHtmlKeyboardResponse, stimulus: jsPsych.timelineVariable('html'), choices: "NO_KEYS", trial_duration: 1000 }, { type: jsPsychHtmlKeyboardResponse, stimulus: '', choices: "NO_KEYS", trial_duration: 250 } ], timeline_variables: current_fwd_trials
+  };
+
+  const ds_fwd_recall = {
+    type: jsPsychSurveyText, questions: [{prompt: `Type the numbers in ORDER:`, name: 'recall'}],
+    data: function() { return { task: 'digit_span', sequence: fwd_seq, length: fwd_length, direction: 'forward' }; },
+    on_finish: function(data) { const response = data.response.recall.replace(/\s+/g, ''); data.correct = (response === fwd_seq); fwd_failed = !data.correct; }
+  };
+
+  const ds_fwd_loop = {
+    timeline: [fixation, ds_fwd_presentation, ds_fwd_recall],
+    loop_function: function() {
+      if (fwd_failed) { return false; } 
+      else { fwd_length++; const new_trials = generate_fwd_trials(fwd_length); current_fwd_trials.length = 0; current_fwd_trials.push(...new_trials); return true; }
+    }
+  };
+  timeline.push(ds_fwd_loop);
+
+  timeline.push({ 
+    type: jsPsychHtmlButtonResponse, 
+    stimulus: `
+      <h2>Next: Reverse Recall</h2>
+      <p>Type the next sequences in <strong>REVERSE</strong> order.</p>
+      <p>Again, this will keep getting longer until you make a mistake.</p>
+      <div class="instruction-box">
+        <p style="font-size: 16px; margin: 5px;">You see: <strong>1 - 5 - 9</strong></p>
+        <p style="font-size: 16px; margin: 5px;">You type: <strong>951</strong></p>
+      </div>
+    `, 
+    choices: ['Start Reverse'] 
+  });
+
+  let bwd_length = 3; let bwd_seq = ""; let bwd_failed = false;
+  function generate_bwd_trials(length) {
+    bwd_seq = ""; let trials = [];
+    for(let i=0; i<length; i++) { let d = Math.floor(Math.random()*10).toString(); bwd_seq += d; trials.push({ html: `<div class="stimulus-text">${d}</div>` }); } return trials;
+  }
+  let current_bwd_trials = generate_bwd_trials(bwd_length);
+
+  const ds_bwd_presentation = {
+    timeline: [ { type: jsPsychHtmlKeyboardResponse, stimulus: jsPsych.timelineVariable('html'), choices: "NO_KEYS", trial_duration: 1000 }, { type: jsPsychHtmlKeyboardResponse, stimulus: '', choices: "NO_KEYS", trial_duration: 250 } ], timeline_variables: current_bwd_trials
+  };
+
+  const ds_bwd_recall = {
+    type: jsPsychSurveyText, questions: [{prompt: `Type the numbers in REVERSE:`, name: 'recall'}],
+    data: function() { return { task: 'digit_span', sequence: bwd_seq, length: bwd_length, direction: 'backward' }; },
+    on_finish: function(data) { const response = data.response.recall.replace(/\s+/g, ''); data.correct = (response === bwd_seq.split('').reverse().join('')); bwd_failed = !data.correct; }
+  };
+
+  const ds_bwd_loop = {
+    timeline: [fixation, ds_bwd_presentation, ds_bwd_recall],
+    loop_function: function() {
+      if (bwd_failed) { return false; } 
+      else { bwd_length++; const new_trials = generate_bwd_trials(bwd_length); current_bwd_trials.length = 0; current_bwd_trials.push(...new_trials); return true; }
+    }
+  };
+  timeline.push(ds_bwd_loop);
+  timeline.push({ type: jsPsychHtmlButtonResponse, stimulus: `<h2>Task 3 Complete</h2>`, choices: ['Continue'] });
+
+  // ==========================================
+  // GAME 4: N-BACK TASK (Numbers, 40-Trials, 4-Strike Penalty)
+  // ==========================================
+  let current_n = 1; let nb_streak = 0; let nb_level_up_triggered = false; let false_matches = 0; let nb_failed = false; const nb_max_trials = 40; 
+  const nb_numbers = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9'];
+  
+  const nb_instructions = { 
+    type: jsPsychHtmlButtonResponse, 
+    stimulus: function() { 
+      return `
+        <h2>Task 4: ${current_n}-Back</h2>
+        <p>If the <strong>NUMBER</strong> MATCHES the one shown <strong>${current_n} step(s) ago</strong>, tap MATCH.</p>
+        <p>If not, do nothing and wait.</p>
+        
+        <div class="instruction-box" style="text-align: left;">
+          <p style="margin: 5px; font-size: 16px; color: gray;">Example (${current_n}-Back):</p>
+          <ul style="margin-top: 5px; font-size: 18px;">
+            <li>1st number: <strong>4</strong></li>
+            ${current_n > 1 ? `<li>2nd number: <strong>7</strong></li>` : ''}
+            <li style="color: green; font-weight: bold;">Current: 4 &nbsp; ⟵ TAP MATCH!</li>
+          </ul>
+        </div>
+        <p style="color: green; font-weight: bold;">Get 2 matches in a row to level up!</p>
+        <p style="color: red; font-weight: bold;">WARNING: If you tap incorrectly 4 times, the test will end!</p>
+      `; 
+    }, 
+    choices: ['I understand, Start'] 
+  };
+
+  function generate_nback_trials(n, length) {
+    let trials = []; let sequence = [];
+    for (let i = 0; i < length; i++) {
+      let is_match = (i >= n) && (Math.random() < 0.33); let num;
+      if (is_match) { num = sequence[i - n]; } else { do { num = nb_numbers[Math.floor(Math.random() * nb_numbers.length)]; } while (i >= n && num === sequence[i - n]); }
+      sequence.push(num); trials.push({ stimulus: `<div class="nback-letter">${num}</div>`, n_level: n, is_match: is_match });
+    } return trials;
+  }
+  let nb_timeline_variables = generate_nback_trials(current_n, nb_max_trials);
+
+  const nback_trial = {
+    type: jsPsychHtmlButtonResponse, stimulus: jsPsych.timelineVariable('stimulus'), choices: ['MATCH!'], trial_duration: 2000, 
+    data: { task: 'nback', n_level: jsPsych.timelineVariable('n_level'), is_match: jsPsych.timelineVariable('is_match') },
+    on_finish: function(data) {
+      if (data.is_match && data.response === 0) { 
+          data.correct = true; nb_streak++; 
+      } else if (!data.is_match && data.response === null) { 
+          data.correct = true; 
+      } else { 
+          data.correct = false; nb_streak = 0; 
+          if (!data.is_match && data.response === 0) false_matches++;
+      }
+      
+      if (false_matches >= 4) { nb_failed = true; jsPsych.endCurrentTimeline(); } 
+      else if (nb_streak >= 2) { nb_level_up_triggered = true; jsPsych.endCurrentTimeline(); }
+    }
+  };
+
+  const nb_level_up_node = { timeline: [{ type: jsPsychHtmlButtonResponse, stimulus: function() { return `<h2>Excellent!</h2><p>Increasing difficulty to <strong>${current_n + 1}-Back</strong>.</p>`; }, choices: ['Continue'] }], conditional_function: function() { return nb_level_up_triggered; } };
+  const nb_fail_node = { timeline: [{ type: jsPsychHtmlButtonResponse, stimulus: `<h2>Test Ended</h2><p>You made 4 incorrect matches.</p>`, choices: ['Finish Study'] }], conditional_function: function() { return nb_failed; } };
+
+  const nback_block_node = {
+    timeline: [ nb_instructions, { timeline: [fixation, nback_trial], timeline_variables: nb_timeline_variables }, nb_level_up_node, nb_fail_node ],
+    loop_function: function() {
+      if (nb_failed) { return false; } 
+      else if (nb_level_up_triggered) {
+          current_n++; nb_streak = 0; nb_level_up_triggered = false; false_matches = 0; 
+          const new_trials = generate_nback_trials(current_n, nb_max_trials);
+          nb_timeline_variables.length = 0; nb_timeline_variables.push(...new_trials); 
+          return true; 
+      } else { return false; }
+    }
+  };
+  timeline.push(nback_block_node);
+
+  jsPsych.run(timeline);
+</script>
+</html>
